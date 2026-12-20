@@ -9,21 +9,35 @@ compiler or Rust toolchain is needed at install time.
 ```python
 import arrolio
 
-layout = arrolio.layout_json(xml, "/path/to/flavor")
-pdf = arrolio.render_pdf(xml, "/path/to/flavor")
-svgs = arrolio.render_svg_pages(xml, "/path/to/flavor")
+flavor = arrolio.Flavor.from_directory("/path/to/flavor")
+# or in memory:
+# flavor = arrolio.Flavor(layout_spec=..., adapter_rules=..., flow_rules=..., name="sample")
 
-with arrolio.Pipeline("/path/to/flavor", {"metadata": {"lang": "en"}}) as p:
-    layout = p.layout_json(xml)
+layout = arrolio.layout_json(xml, flavor)
+pdf = arrolio.render_pdf(xml, flavor, conformance="pdfa4")
+svgs = arrolio.render_svg_pages(xml, flavor)
+
+with arrolio.Pipeline(
+    flavor,
+    metadata=arrolio.Metadata(title="Sample", lang="en"),
+) as pipeline:
+    layout = pipeline.layout_json(xml)
+    pdf = pipeline.render_pdf(xml)
 ```
 
-`options` is an optional mapping or JSON string: `input_path`,
-`extra_image_dirs`, `logo_path`, `strict`, `max_passes`, `metadata`,
-`conformance`, `flavor` (in-memory flavor sources).
+Entry points: `layout_json`, `pps_json`, `diagnostics_json`,
+`content_json`, `render_pdf`, `render_svg_pages`, `render_html`,
+`render_epub`, `validate_json`, `detect_dialect`,
+`format_model_language`, `engine_version`.
 
-Functions: `layout_json`, `pps_json`, `diagnostics_json`, `content_json`,
-`render_pdf`, `render_svg_pages`, `render_html`, `render_epub`,
-`validate_json`, `detect_dialect`, `format_model_language`,
-`engine_version`, `Pipeline`, `ArrolioError`.
+Types: `Flavor` (in-memory layout specification, or a flavor directory
+path accepted anywhere a `Flavor` is), `Metadata` (document metadata),
+`Pipeline` (a loaded flavor reused across calls, context manager),
+`ArrolioError`.
+
+Keyword options on every entry point and `Pipeline`: `input_path`,
+`extra_image_dirs`, `logo_path`, `strict`, `max_passes`, `metadata`,
+`conformance` (`pdfa4`, `pdfa4f`, `pdfa4e`, `pdfua2`, `wtpdf1r`,
+`wtpdf1a`).
 
 License: BSD-2-Clause.
