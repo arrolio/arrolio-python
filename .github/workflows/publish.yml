@@ -1,8 +1,9 @@
 name: Publish to PyPI
 
-# Trusted publishing (OIDC): requires the owner-side pending-publisher
-# registration on pypi.org — project name `arrolio`, owner `arrolio`,
-# repository `arrolio-python`, workflow `publish.yml`. No API token.
+# Publishing uses the repository's PYPI_API_TOKEN secret (owner-side PyPI
+# API token) because the pypi.org trusted-publisher registration is not
+# configured for this repository yet. Once the trusted publisher exists,
+# remove the password input to switch to OIDC.
 #
 # Wheels only: each platform wheel VENDORS the libarrolio cdylib built
 # from the arrolio-rs commit in arrolio-rs-version.txt; wheels.yml stages
@@ -36,6 +37,8 @@ jobs:
           path: dist
           merge-multiple: true
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ secrets.PYPI_API_TOKEN }}
 
   audit:
     needs: publish
