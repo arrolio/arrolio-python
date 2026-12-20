@@ -6,6 +6,8 @@ Python runtime for the Arrolio paged-media engine
 engine (libleptris linked statically) and calls it through ctypes — no
 compiler or Rust toolchain is needed at install time.
 
+Specifications (RS 1000–1004): https://www.arrolio.org/docs/
+
 ```python
 import arrolio
 
