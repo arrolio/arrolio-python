@@ -1,19 +1,17 @@
 """Behavioural tests for the arrolio Python runtime (C ABI over ctypes).
 
-The flavor fixtures live in the repository under
-crates/arrolio/tests/fixtures; the tests are replayed by the PyPI audit job
-against the published wheel.
+The flavor fixtures live beside this file under ``fixtures/``; the tests
+are replayed by the PyPI audit job against the published wheel.
 """
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
 
 import arrolio
-from arrolio import ArrolioError, Pipeline
+from arrolio import ArrolioError, Flavor, Metadata, Pipeline
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 FLAVOR_DIR = FIXTURES
@@ -29,8 +27,8 @@ def xml() -> str:
 
 
 @pytest.fixture(scope="module")
-def flavor_dir() -> str:
-    return str(FLAVOR_DIR)
+def flavor() -> Flavor:
+    return Flavor.from_directory(FLAVOR_DIR, name="sample")
 
 
 def test_engine_version() -> None:
@@ -38,37 +36,68 @@ def test_engine_version() -> None:
     assert arrolio.__version__
 
 
-def test_one_shot_artifacts(xml: str, flavor_dir: str) -> None:
-    layout = arrolio.layout_json(xml, flavor_dir)
+def test_flavor_value_object(flavor: Flavor) -> None:
+    assert flavor.name == "sample"
+    assert flavor.layout_spec
+    assert flavor.adapter_rules
+    assert flavor.flow_rules
+    rebuilt = Flavor(
+        name=flavor.name,
+        layout_spec=flavor.layout_spec,
+        adapter_rules=flavor.adapter_rules,
+        flow_rules=flavor.flow_rules,
+    )
+    assert rebuilt == flavor
+
+
+def test_metadata_entries() -> None:
+    metadata = Metadata(title="Sample", lang="en", author="Arrolio", extra={"edition": "1"})
+    assert metadata.entries() == {
+        "title": "Sample",
+        "lang": "en",
+        "author": "Arrolio",
+        "edition": "1",
+    }
+    assert Metadata().entries() == {}
+
+
+def test_one_shot_artifacts(xml: str, flavor: Flavor) -> None:
+    layout = arrolio.layout_json(xml, flavor)
     assert '"schema": "arrolio.psm"' in layout
 
-    pps = arrolio.pps_json(xml, flavor_dir)
+    pps = arrolio.pps_json(xml, flavor)
     assert pps.strip()
 
-    diagnostics = arrolio.diagnostics_json(xml, flavor_dir)
+    diagnostics = arrolio.diagnostics_json(xml, flavor)
     assert "arrolio.diagnostics" in diagnostics
 
-    content = arrolio.content_json(xml, flavor_dir)
+    content = arrolio.content_json(xml, flavor)
     assert "arrolio.content" in content
 
-    pdf = arrolio.render_pdf(xml, flavor_dir)
+    pdf = arrolio.render_pdf(xml, flavor)
     assert pdf.startswith(b"%PDF-")
 
-    svgs = arrolio.render_svg_pages(xml, flavor_dir)
+    svgs = arrolio.render_svg_pages(xml, flavor)
     assert isinstance(svgs, list) and svgs
     assert "<svg" in svgs[0]
 
-    html = arrolio.render_html(xml, flavor_dir)
+    html = arrolio.render_html(xml, flavor)
     assert "<html" in html
 
-    epub = arrolio.render_epub(xml, flavor_dir)
+    epub = arrolio.render_epub(xml, flavor)
     assert epub.startswith(b"PK")
 
 
-def test_pipeline_handle_matches_one_shot(xml: str, flavor_dir: str) -> None:
-    with Pipeline(flavor_dir, {"metadata": {"title": "Sample"}}) as pipeline:
+def test_flavor_directory_path(xml: str) -> None:
+    layout = arrolio.layout_json(xml, str(FLAVOR_DIR), strict=False, metadata=Metadata(lang="en"))
+    assert '"schema": "arrolio.psm"' in layout
+
+
+def test_pipeline_handle_matches_one_shot(xml: str, flavor: Flavor) -> None:
+    metadata = Metadata(title="Sample")
+    with Pipeline(flavor, metadata=metadata) as pipeline:
         assert pipeline.layout_json(xml) == arrolio.layout_json(
-            xml, flavor_dir, {"metadata": {"title": "Sample"}}
+            xml, flavor, metadata=metadata
         )
         assert pipeline.render_pdf(xml).startswith(b"%PDF-")
         assert pipeline.render_svg_pages(xml)
@@ -81,25 +110,16 @@ def test_pipeline_handle_matches_one_shot(xml: str, flavor_dir: str) -> None:
         pipeline.layout_json(xml)
 
 
-def test_in_memory_flavor_sources(xml: str) -> None:
-    options = {
-        "flavor": {
-            "name": "sample",
-            "layout_spec": _read(FLAVOR_DIR / "layout_spec.yml"),
-            "adapter_rules": _read(FLAVOR_DIR / "adapter_rules.yml"),
-            "flow_rules": _read(FLAVOR_DIR / "flow_rules.yml"),
-        }
-    }
-    layout = arrolio.layout_json(xml, "", options)
-    assert '"schema": "arrolio.psm"' in layout
-    pdf = arrolio.render_pdf(xml, "", json.dumps(options))
-    assert pdf.startswith(b"%PDF-")
-
-
-def test_options_validation_and_errors(xml: str, flavor_dir: str) -> None:
+def test_options_validation_and_errors(xml: str, flavor: Flavor) -> None:
     with pytest.raises(ArrolioError) as excinfo:
-        arrolio.layout_json(xml, flavor_dir, {"unknown_option": True})
-    assert "unknown option" in str(excinfo.value)
+        arrolio.render_pdf(xml, flavor, conformance="pdfx")
+    assert "conformance" in str(excinfo.value)
+
+    with pytest.raises(TypeError):
+        arrolio.layout_json(xml, 42)  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError):
+        arrolio.layout_json(xml, flavor, metadata=[1])  # type: ignore[arg-type]
 
     with pytest.raises(ArrolioError):
         arrolio.layout_json(xml, "/nonexistent/arrolio-flavor")
@@ -107,9 +127,12 @@ def test_options_validation_and_errors(xml: str, flavor_dir: str) -> None:
     with pytest.raises(ArrolioError):
         Pipeline("/nonexistent/arrolio-flavor")
 
+    with pytest.raises(ArrolioError):
+        arrolio.layout_json(xml, Flavor(layout_spec="not: [valid", adapter_rules="", flow_rules=""))
 
-def test_conformance_option(xml: str, flavor_dir: str) -> None:
-    pdf = arrolio.render_pdf(xml, flavor_dir, {"conformance": "pdfa-4"})
+
+def test_conformance_option(xml: str, flavor: Flavor) -> None:
+    pdf = arrolio.render_pdf(xml, flavor, conformance="pdfa4")
     assert pdf.startswith(b"%PDF-")
     assert b"pdfaid" in pdf
 
@@ -121,14 +144,7 @@ def test_model_language_and_validation() -> None:
         arrolio.detect_dialect("not-a-dialect")
 
     summary = arrolio.validate_json(
-        json.dumps(
-            {
-                "schema": "arrolio.content",
-                "schema_version": "0.1.0",
-                "meta": {},
-                "body": [],
-            }
-        )
+        '{"schema": "arrolio.content", "schema_version": "0.1.0", "meta": {}, "body": []}'
     )
     assert summary == {
         "schema": "arrolio.content",

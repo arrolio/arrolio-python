@@ -23,7 +23,14 @@ Repository = "https://github.com/arrolio/arrolio-python"
 where = ["src"]
 
 [tool.setuptools.package-data]
-arrolio = ["lib/*.so", "lib/*.dylib", "lib/*.dll"]
+arrolio = ["py.typed", "lib/*.so", "lib/*.dylib", "lib/*.dll"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
