@@ -1,0 +1,85 @@
+name: Publish to PyPI
+
+# Trusted publishing (OIDC): requires the owner-side pending-publisher
+# registration on pypi.org — project name `arrolio`, owner `arrolio`,
+# repository `arrolio-python`, workflow `publish.yml`. No API token.
+#
+# Wheels only: each platform wheel VENDORS the libarrolio cdylib built
+# from the arrolio-rs commit in arrolio-rs-version.txt; wheels.yml stages
+# it and tags the wheel with its real platform.
+#
+# The audit job is the honesty leg: it installs the PUBLISHED release from
+# PyPI (not the local tree) on every platform and replays the tests through
+# it.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    uses: ./.github/workflows/wheels.yml
+
+  publish:
+    needs: wheels
+    if: ${{ !cancelled() && needs.wheels.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheels-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  audit:
+    needs: publish
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-15, windows-2022]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install the PUBLISHED release from PyPI
+        shell: bash
+        run: |
+          for attempt in $(seq 1 12); do
+            python3 -m pip install --upgrade --no-cache-dir arrolio pytest && break
+            echo "attempt $attempt: not visible yet; retrying"
+            sleep 15
+          done
+
+      - name: The installed version is this commit's version
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import importlib.metadata as m
+          import pathlib
+          import re
+          want = re.search(
+              r'^version = "([^"]+)"',
+              pathlib.Path("pyproject.toml").read_text(),
+              re.M,
+          ).group(1)
+          got = m.version("arrolio")
+          assert got == want, f"PyPI served {got}, this commit is {want}"
+          import arrolio
+          assert arrolio.__version__ == want, (
+              f"arrolio.__version__ is {arrolio.__version__}, expected {want}"
+          )
+          print("audited arrolio", got)
+          PY
+
+      - name: Replay the tests through the published wheel
+        run: python3 -m pytest tests -q

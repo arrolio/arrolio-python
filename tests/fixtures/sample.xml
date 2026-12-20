@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<doc xmlns="https://example.org/ns" type="presentation">
+  <bibdata type="standard">
+    <title language="en" type="main">Pipeline test</title>
+    <docidentifier>TEST 1</docidentifier>
+    <edition>1</edition>
+  </bibdata>
+  <sections>
+    <clause id="c1">
+      <fmt-title depth="1">
+        <span class="fmt-caption-label"><semx element="autonum">1</semx></span>
+        <span class="fmt-caption-delim"><tab/></span>
+        <semx element="title">Introduction</semx>
+      </fmt-title>
+      <p>Hello, world.</p>
+    </clause>
+  </sections>
+</doc>

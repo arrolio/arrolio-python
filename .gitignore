@@ -1,0 +1,8 @@
+build/
+dist/
+*.egg-info/
+src/arrolio/lib/
+.pytest_cache/
+__pycache__/
+tmp/
+*.whl

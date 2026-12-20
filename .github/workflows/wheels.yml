@@ -1,0 +1,115 @@
+name: Wheels
+
+# Builds release wheels for the supported platforms and uploads them as
+# workflow artifacts. PUBLISHING to PyPI is a separate, owner-gated step
+# (publish.yml, trusted publishing).
+#
+# The package is pure Python with a VENDORED libarrolio cdylib built from
+# the arrolio-rs commit pinned in arrolio-rs-version.txt, so setuptools tags
+# the wheel `py3-none-any` — wrong per platform. Every wheel is retagged
+# with its real platform before the smoke suite or upload.
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - 'pyproject.toml'
+      - 'src/**'
+      - 'tests/**'
+      - 'scripts/**'
+      - 'arrolio-rs-version.txt'
+      - '.github/workflows/wheels.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-native:
+    name: Wheel (${{ matrix.dist }})
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.allow_fail == true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform_tag: manylinux_2_35_x86_64
+            dist: manylinux-x86_64
+          - os: ubuntu-24.04-arm
+            platform_tag: manylinux_2_35_aarch64
+            dist: manylinux-aarch64
+          - os: ubuntu-24.04-arm
+            platform_tag: musllinux_1_2_aarch64
+            dist: musllinux-aarch64
+            musl: true
+            rust_target: aarch64-unknown-linux-musl
+            allow_fail: true # green-watch first
+          - os: macos-15
+            platform_tag: macosx_11_0_universal2
+            dist: macos-universal
+          - os: windows-2022
+            platform_tag: win_amd64
+            dist: win-amd64
+          - os: windows-11-arm
+            platform_tag: win_arm64
+            dist: win-arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: python-${{ matrix.dist }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: musl toolchain (the aarch64 musl leg)
+        if: matrix.musl
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Vendor the engine cdylib
+        shell: bash
+        run: bash scripts/vendor_engine.sh
+        env:
+          ARROLIO_RUST_TARGET: ${{ matrix.rust_target }}
+          ARROLIO_MUSL_CC: ${{ matrix.musl && 'musl-gcc' || '' }}
+          ARROLIO_MUSL_CXX: ${{ matrix.musl && 'g++' || '' }}
+          ARROLIO_MUSL_LINKER: ${{ matrix.musl && 'musl-gcc' || '' }}
+
+      - name: Build the wheel
+        shell: bash
+        run: |
+          python3 -m pip install -U pip wheel
+          python3 -m pip wheel . --no-deps -w dist
+
+      - name: Tag the wheel with its platform
+        shell: bash
+        run: |
+          python3 -m wheel tags --remove --python-tag py3 --abi-tag none \
+            --platform-tag "${{ matrix.platform_tag }}" dist/*.whl
+
+      - name: Smoke the wheel
+        shell: bash
+        run: |
+          if [ "${{ matrix.musl }}" = "true" ]; then
+            docker run --rm --platform linux/arm64 \
+              -v "$GITHUB_WORKSPACE":/io -w /io alpine:3.20 \
+              sh -c 'apk add -q python3 py3-pip py3-pytest && \
+                PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install -q dist/*.whl && \
+                python3 -m pytest tests -q'
+          else
+            python3 -m pip install dist/*.whl pytest
+            python3 -m pytest tests -q
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.dist }}
+          path: dist/*.whl
+          if-no-files-found: error
