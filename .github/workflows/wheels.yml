@@ -60,7 +60,13 @@ jobs:
             dist: musllinux-aarch64
             musl: true
             rust_target: aarch64-unknown-linux-musl
-            allow_fail: true # green-watch first
+            docker_platform: linux/arm64
+          - os: ubuntu-22.04
+            platform_tag: musllinux_1_2_x86_64
+            dist: musllinux-x86_64
+            musl: true
+            rust_target: x86_64-unknown-linux-musl
+            docker_platform: linux/amd64
           - os: macos-15
             platform_tag: macosx_11_0_universal2
             dist: macos-universal
@@ -83,9 +89,9 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: musl toolchain (the aarch64 musl leg)
+      - name: musl toolchain
         if: matrix.musl
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools gcc g++
 
       - name: Vendor the engine cdylib
         shell: bash
@@ -112,7 +118,7 @@ jobs:
         shell: bash
         run: |
           if [ "${{ matrix.musl }}" = "true" ]; then
-            docker run --rm --platform linux/arm64 \
+            docker run --rm --platform "${{ matrix.docker_platform }}" \
               -v "$GITHUB_WORKSPACE":/io -w /io alpine:3.20 \
               sh -c 'apk add -q python3 py3-pip py3-pytest && \
                 PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install -q dist/*.whl && \
