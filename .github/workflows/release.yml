@@ -1,4 +1,4 @@
-name: Publish to PyPI
+name: Release
 
 # Publishing uses the repository's PYPI_API_TOKEN secret (owner-side PyPI
 # API token) because the pypi.org trusted-publisher registration is not
