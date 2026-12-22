@@ -80,10 +80,13 @@ build_target() {
   (cd "$ENGINE" && cargo build -p arrolio-ffi --release --target "$target")
 }
 
-# yeptris' vendored C engine assumes 64-bit x86 struct alignment (the
-# pinned 24-byte YeptrisValue) and MSVC's 64-bit bit-scan intrinsic. On
-# 32-bit x86 (Linux i686, Windows win32) patch the copied crate source
-# through a Cargo path patch instead of touching the shared registry cache.
+# yeptris' vendored C engine has two portability gaps the wheel matrix hits:
+#  - 32-bit x86 (Linux i686, Windows win32): the 24-byte YeptrisValue assert
+#    and MSVC's 64-bit bit-scan intrinsic;
+#  - big-endian s390x: its SWAR line scanners assume little-endian byte
+#    order in the 64-bit word window (byteswap the window on BE).
+# Patch a copied crate source through a Cargo path patch instead of touching
+# the shared registry cache.
 patch_yeptris() {
   local ver src dst lock
   (cd "$ENGINE" && cargo fetch >/dev/null)
@@ -102,7 +105,8 @@ patch_yeptris() {
   if [ ! -d "$dst" ]; then
     mkdir -p "$(dirname "$dst")"
     cp -R "$src" "$dst"
-    python3 - "$dst" <<'PY'
+  fi
+  python3 - "$dst" <<'PY'
 import pathlib
 import sys
 
@@ -112,8 +116,8 @@ values = root / "vendor/yeptris/src/include/yeptris/values.h"
 text = values.read_text()
 old = "YEPTRIS_CT_ASSERT(sizeof(YeptrisValue) == 24);"
 new = "YEPTRIS_CT_ASSERT(sizeof(YeptrisValue) == 24 || sizeof(YeptrisValue) == 20);"
-assert old in text, "values.h assert not found"
-values.write_text(text.replace(old, new))
+if old in text:
+    values.write_text(text.replace(old, new))
 
 port = root / "vendor/yeptris/src/yeptris/common/port.h"
 text = port.read_text()
@@ -138,10 +142,44 @@ new = """#if defined(_MSC_VER) && !defined(__clang__)
     return 32u + (unsigned)i;
 #endif
 #else"""
-assert old in text, "port.h ctz64 block not found"
-port.write_text(text.replace(old, new))
+if old in text:
+    text = text.replace(old, new)
+marker = "static inline uint64_t yep_le64(uint64_t v) {"
+if marker not in text:
+    needle = "#define YEP_UNUSED(x) ((void)(x))\n"
+    helper = needle + """
+/* Little-endian SWAR word loads: the scan/mask code assumes byte 0 of a
+ * window sits in the least-significant byte. Byteswap on big-endian hosts
+ * so the same masks and ctz positions work there too. */
+static inline uint64_t yep_le64(uint64_t v) {
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && \\
+    (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+    return __builtin_bswap64(v);
+#else
+    return v;
+#endif
+}
+"""
+    assert needle in text, "port.h YEP_UNUSED anchor not found"
+    text = text.replace(needle, helper, 1)
+port.write_text(text)
+
+for rel in ("vendor/yeptris/src/yeptris/common/simd_text_scalar.c",
+            "vendor/yeptris/src/yeptris/dom/ytape.c"):
+    p = root / rel
+    text = p.read_text()
+    if "yep_le64(x);" in text:
+        continue
+    changed = text
+    for load in (
+        "memcpy(&x, s + pos + i, 8);",
+        "memcpy(&x, p + pos + i, 8);",
+        "memcpy(&x, buf, 8);",
+    ):
+        changed = changed.replace(load, load + "\n            x = yep_le64(x);")
+    assert changed != text, f"SWAR loads not found in {rel}"
+    p.write_text(changed)
 PY
-  fi
   if ! grep -q "path = \"../yeptris-$ver-patched\"" "$ENGINE/Cargo.toml"; then
     printf '\n[patch.crates-io]\nyeptris = { path = "../yeptris-%s-patched" }\n' "$ver" >> "$ENGINE/Cargo.toml"
   fi
@@ -168,7 +206,7 @@ build_zig_target() {
       ;;
   esac
   case "$rust_target" in
-    i686-*) patch_yeptris ;;
+    i686-* | s390x-*) patch_yeptris ;;
   esac
   (cd "$ENGINE" && cargo zigbuild -p arrolio-ffi --release \
     --target "$zig_target" --features arrolio/vendored)
@@ -209,55 +247,55 @@ EOF
   cp "$ENGINE/target/$rust_target/release/libarrolio.so" "$LIB_DIR/libarrolio.so"
 }
 
-case "$OS" in
-  Darwin)
-    if [ -n "$TARGET" ]; then
-      build_target "$TARGET"
-      cp "$ENGINE/target/$TARGET/release/libarrolio.dylib" "$LIB_DIR/libarrolio.dylib"
-    else
-      # universal2: both slices built against their own-arch libleptris
-      # (libleptris' NEON source is aarch64-only), then lipo'd.
-      rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null 2>&1 || true
-      build_target aarch64-apple-darwin
-      cp "$ENGINE/target/aarch64-apple-darwin/release/libarrolio.dylib" \
-        "$LIB_DIR/libarrolio.dylib.arm64"
-      build_target x86_64-apple-darwin
-      lipo -create \
-        "$LIB_DIR/libarrolio.dylib.arm64" \
-        "$ENGINE/target/x86_64-apple-darwin/release/libarrolio.dylib" \
-        -output "$LIB_DIR/libarrolio.dylib"
-      rm "$LIB_DIR/libarrolio.dylib.arm64"
-    fi
-    ;;
-  Linux)
-    if [ "$TARGET" = "powerpc64le-unknown-linux-gnu" ]; then
-      build_ppc64le_target "$TARGET"
-    elif [ -n "$ZIG_TARGET" ]; then
-      : "${TARGET:?ARROLIO_RUST_TARGET is required with ARROLIO_ZIG_TARGET}"
-      build_zig_target "$TARGET" "$ZIG_TARGET"
-    else
+if [ "$TARGET" = "powerpc64le-unknown-linux-gnu" ]; then
+  build_ppc64le_target "$TARGET"
+elif [ -n "$ZIG_TARGET" ]; then
+  : "${TARGET:?ARROLIO_RUST_TARGET is required with ARROLIO_ZIG_TARGET}"
+  build_zig_target "$TARGET" "$ZIG_TARGET"
+else
+  case "$OS" in
+    Darwin)
+      if [ -n "$TARGET" ]; then
+        build_target "$TARGET"
+        cp "$ENGINE/target/$TARGET/release/libarrolio.dylib" "$LIB_DIR/libarrolio.dylib"
+      else
+        # universal2: both slices built against their own-arch libleptris
+        # (libleptris' NEON source is aarch64-only), then lipo'd.
+        rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null 2>&1 || true
+        build_target aarch64-apple-darwin
+        cp "$ENGINE/target/aarch64-apple-darwin/release/libarrolio.dylib" \
+          "$LIB_DIR/libarrolio.dylib.arm64"
+        build_target x86_64-apple-darwin
+        lipo -create \
+          "$LIB_DIR/libarrolio.dylib.arm64" \
+          "$ENGINE/target/x86_64-apple-darwin/release/libarrolio.dylib" \
+          -output "$LIB_DIR/libarrolio.dylib"
+        rm "$LIB_DIR/libarrolio.dylib.arm64"
+      fi
+      ;;
+    Linux)
       if [ -z "$TARGET" ]; then
         TARGET="$(rustc -vV | sed -n 's/^host: //p')"
       fi
       build_target "$TARGET"
       cp "$ENGINE/target/$TARGET/release/libarrolio.so" "$LIB_DIR/libarrolio.so"
-    fi
-    ;;
-  MINGW* | MSYS* | CYGWIN*)
-    if [ -z "$TARGET" ]; then
-      TARGET="$(rustc -vV | sed -n 's/^host: //p')"
-    fi
-    rustup target add "$TARGET" >/dev/null 2>&1 || true
-    case "$TARGET" in
-      i686-*) patch_yeptris ;;
-    esac
-    build_target "$TARGET"
-    cp "$ENGINE/target/$TARGET/release/arrolio.dll" "$LIB_DIR/arrolio.dll"
-    ;;
-  *)
-    echo "vendor_engine: unsupported OS $OS" >&2
-    exit 1
-    ;;
-esac
+      ;;
+    MINGW* | MSYS* | CYGWIN*)
+      if [ -z "$TARGET" ]; then
+        TARGET="$(rustc -vV | sed -n 's/^host: //p')"
+      fi
+      rustup target add "$TARGET" >/dev/null 2>&1 || true
+      case "$TARGET" in
+        i686-*) patch_yeptris ;;
+      esac
+      build_target "$TARGET"
+      cp "$ENGINE/target/$TARGET/release/arrolio.dll" "$LIB_DIR/arrolio.dll"
+      ;;
+    *)
+      echo "vendor_engine: unsupported OS $OS" >&2
+      exit 1
+      ;;
+  esac
+fi
 
 echo "vendored arrolio engine @${REV:0:12} into $LIB_DIR: $(ls "$LIB_DIR")"
