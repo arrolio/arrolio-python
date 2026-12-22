@@ -81,6 +81,13 @@ case "$OS" in
         # musl targets default to crt-static, which cannot produce a cdylib;
         # wheels link against the dynamic musl libc (musllinux).
         export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=-crt-static -C link-arg=-static-libgcc"
+        # musl-gcc's specs do not search the host multiarch directory for
+        # libgcc_s.so.1; add it so the linker can resolve the libgcc_s
+        # linker script.
+        host_libgcc="$(gcc -print-file-name=libgcc_s.so.1 2>/dev/null || true)"
+        if [ -f "$host_libgcc" ]; then
+          export RUSTFLAGS="$RUSTFLAGS -L native=$(dirname "$host_libgcc")"
+        fi
         if [ -n "${ARROLIO_MUSL_CC:-}" ]; then
           export LEPTRIS_CC="$ARROLIO_MUSL_CC"
         fi
