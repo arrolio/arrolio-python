@@ -154,6 +154,23 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Install ppc64le clang/lld cross toolchain
+        if: matrix.rust_target == 'powerpc64le-unknown-linux-gnu'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+
+      - name: Extract manylinux2014 ppc64le glibc 2.17 sysroot
+        if: matrix.rust_target == 'powerpc64le-unknown-linux-gnu'
+        shell: bash
+        run: |
+          docker pull --platform linux/ppc64le quay.io/pypa/manylinux2014_ppc64le:latest
+          cid="$(docker create --platform linux/ppc64le quay.io/pypa/manylinux2014_ppc64le:latest)"
+          mkdir -p tmp/manylinux2014-ppc64le-root
+          docker cp "$cid:/." tmp/manylinux2014-ppc64le-root/
+          docker rm "$cid"
+
       - name: Vendor the engine cdylib
         shell: bash
         run: bash scripts/vendor_engine.sh
@@ -172,6 +189,11 @@ jobs:
         run: |
           python3 -m wheel tags --remove --python-tag py3 --abi-tag none \
             --platform-tag "${{ matrix.platform_tag }}" dist/*.whl
+
+      - name: Set up QEMU for cross-platform smoke tests
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: all
 
       - name: Smoke the wheel
         shell: bash
