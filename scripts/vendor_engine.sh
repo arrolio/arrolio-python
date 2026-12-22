@@ -187,9 +187,13 @@ build_ppc64le_target() {
   fi
   local wrap="$REPO_DIR/tmp/ppc64le-clang"
   mkdir -p "$REPO_DIR/tmp"
+  local gcc_toolchain=""
+  if [ -d "$sysroot/opt/rh/devtoolset-10/root/usr" ]; then
+    gcc_toolchain="--gcc-toolchain=$sysroot/opt/rh/devtoolset-10/root/usr"
+  fi
   cat > "$wrap" <<EOF
 #!/bin/sh
-exec clang --target=powerpc64le-linux-gnu --sysroot="$sysroot" -fuse-ld=lld "\$@"
+exec clang --target=powerpc64le-linux-gnu --sysroot="$sysroot" $gcc_toolchain -fuse-ld=lld "\$@"
 EOF
   chmod +x "$wrap"
   export CC_powerpc64le_unknown_linux_gnu="$wrap"
@@ -199,7 +203,7 @@ EOF
   fi
   export CARGO_TARGET_POWERPC64LE_UNKNOWN_LINUX_GNU_LINKER="$wrap"
   export LEPTRIS_SRC_PATH="$REPO_DIR/$LEPTRIS_SRC"
-  export CFLAGS="${CFLAGS:-} -fPIC"
+  export CFLAGS="${CFLAGS:-} -fPIC -D_GNU_SOURCE"
   (cd "$ENGINE" && cargo build -p arrolio-ffi --release \
     --target "$rust_target" --features arrolio/vendored)
   cp "$ENGINE/target/$rust_target/release/libarrolio.so" "$LIB_DIR/libarrolio.so"

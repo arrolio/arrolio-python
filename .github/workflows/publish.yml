@@ -40,6 +40,77 @@ jobs:
         with:
           password: ${{ secrets.PYPI_API_TOKEN }}
 
+  verify:
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify every supported platform wheel is published
+        shell: bash
+        run: |
+          for attempt in $(seq 1 12); do
+            set +e
+            python3 - <<'PY'
+          import json
+          import pathlib
+          import re
+          import urllib.request
+
+          version = re.search(
+              r'^version = "([^"]+)"',
+              pathlib.Path("pyproject.toml").read_text(),
+              re.M,
+          ).group(1)
+          url = f"https://pypi.org/pypi/arrolio/{version}/json"
+          try:
+              with urllib.request.urlopen(url, timeout=30) as response:
+                  data = json.load(response)
+          except Exception as exc:
+              print(f"PyPI not ready: {exc}")
+              raise SystemExit(2)
+          names = [entry["filename"] for entry in data["urls"]]
+          expected = [
+              "macosx_11_0_universal2",
+              "manylinux2014_x86_64",
+              "manylinux2014_aarch64",
+              "manylinux2014_armv7l",
+              "manylinux2014_i686",
+              "manylinux2014_ppc64le",
+              "manylinux2014_s390x",
+              "musllinux_1_2_x86_64",
+              "musllinux_1_2_aarch64",
+              "musllinux_1_2_armv7l",
+              "musllinux_1_2_i686",
+              "win32",
+              "win_amd64",
+              "win_arm64",
+          ]
+          missing = [tag for tag in expected if not any(tag in name for name in names)]
+          if missing:
+              print("missing PyPI wheels for: " + ", ".join(missing))
+              raise SystemExit(3)
+          print(f"PyPI {version}: {len(names)} files; all {len(expected)} platform tags present")
+          for name in sorted(names):
+              print("  " + name)
+          PY
+            rc=$?
+            set -e
+            if [ "$rc" = "0" ]; then
+              exit 0
+            fi
+            if [ "$rc" != "2" ]; then
+              exit "$rc"
+            fi
+            echo "attempt $attempt: not visible yet; retrying"
+            sleep 15
+          done
+          exit 1
+
   audit:
     needs: publish
     runs-on: ${{ matrix.os }}
