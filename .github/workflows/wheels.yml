@@ -168,7 +168,7 @@ jobs:
           docker pull --platform linux/ppc64le quay.io/pypa/manylinux2014_ppc64le:latest
           cid="$(docker create --platform linux/ppc64le quay.io/pypa/manylinux2014_ppc64le:latest)"
           mkdir -p tmp/manylinux2014-ppc64le-root
-          docker cp "$cid:/." tmp/manylinux2014-ppc64le-root/
+          docker export "$cid" | tar -xf - -C tmp/manylinux2014-ppc64le-root
           docker rm "$cid"
 
       - name: Vendor the engine cdylib

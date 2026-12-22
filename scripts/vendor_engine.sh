@@ -52,6 +52,12 @@ if [ ! -f "$ENGINE/crates/arrolio-ffi/Cargo.toml" ]; then
   fetch_tgz "https://codeload.github.com/arrolio/arrolio-rs/tar.gz/${REV}" \
     "$ENGINE" "arrolio-rs @${REV:0:12}"
 fi
+# arrolio-rs' release tarballs omit Cargo.lock (it is gitignored upstream),
+# so a fresh resolve would pick whatever crates.io has today — including
+# yanked versions such as claricle-pdf 0.1.0. Pin the resolved lockfile.
+if [ ! -f "$ENGINE/Cargo.lock" ] && [ -f "$REPO_DIR/arrolio-rs.Cargo.lock" ]; then
+  cp "$REPO_DIR/arrolio-rs.Cargo.lock" "$ENGINE/Cargo.lock"
+fi
 
 # The engine source used by the vendored build. The arrolio release binaries
 # build libleptris from LEPTRIS_REF (default v1.9.470), so wheels pin the same
@@ -80,13 +86,13 @@ build_target() {
 # through a Cargo path patch instead of touching the shared registry cache.
 patch_yeptris() {
   local ver src dst lock
+  (cd "$ENGINE" && cargo fetch >/dev/null)
   lock="$ENGINE/Cargo.lock"
   ver="$(awk '/^name = / { gsub(/"/, "", $3); name = $3 } /^version = / { if (name == "yeptris") { gsub(/"/, "", $3); print $3; exit } }' "$lock")"
   if [ -z "$ver" ]; then
     echo "vendor_engine: yeptris not found in $lock" >&2
     exit 1
   fi
-  (cd "$ENGINE" && cargo fetch --locked >/dev/null)
   src="$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -maxdepth 2 -type d -name "yeptris-$ver" 2>/dev/null | head -1)"
   if [ -z "$src" ]; then
     echo "vendor_engine: yeptris-$ver source not found under CARGO_HOME" >&2
