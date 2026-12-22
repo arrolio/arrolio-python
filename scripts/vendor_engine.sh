@@ -82,12 +82,21 @@ case "$OS" in
         # wheels link against the dynamic musl libc (musllinux).
         export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=-crt-static -C link-arg=-static-libgcc"
         # musl-gcc's specs do not search the host multiarch directory for
-        # libgcc_s.so.1; add it so the linker can resolve the libgcc_s
-        # linker script.
+        # libgcc_s.so.1, so the linker cannot resolve the libgcc_s linker
+        # script. Point -lgcc_s at the static libgcc archive instead of
+        # exposing the host glibc directory (which would also make -lc
+        # resolve glibc's libc).
         host_libgcc="$(gcc -print-file-name=libgcc_s.so.1 2>/dev/null || true)"
-        if [ -f "$host_libgcc" ]; then
-          export RUSTFLAGS="$RUSTFLAGS -L native=$(dirname "$host_libgcc")"
-        fi
+        case "$host_libgcc" in
+          /*)
+            if [ -f "$host_libgcc" ]; then
+              libgcc_wrap="$(pwd)/tmp/musl-libgcc-$TARGET"
+              mkdir -p "$libgcc_wrap"
+              printf 'INPUT(-lgcc)\n' > "$libgcc_wrap/libgcc_s.so"
+              export RUSTFLAGS="$RUSTFLAGS -L native=$libgcc_wrap"
+            fi
+            ;;
+        esac
         if [ -n "${ARROLIO_MUSL_CC:-}" ]; then
           export LEPTRIS_CC="$ARROLIO_MUSL_CC"
         fi
