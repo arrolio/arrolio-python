@@ -57,7 +57,11 @@ fi
 # build libleptris from LEPTRIS_REF (default v1.9.470), so wheels pin the same
 # tree instead of whatever engine the leptris crate happens to bundle.
 LEPTRIS_SRC="tmp/libleptris-src-$LEPTRIS_REF"
-if [ -n "$ZIG_TARGET" ] && [ ! -f "$LEPTRIS_SRC/src/include/leptris.h" ]; then
+needs_vendored_engine=0
+if [ -n "$ZIG_TARGET" ] || [ "$TARGET" = "powerpc64le-unknown-linux-gnu" ]; then
+  needs_vendored_engine=1
+fi
+if [ "$needs_vendored_engine" = "1" ] && [ ! -f "$LEPTRIS_SRC/src/include/leptris.h" ]; then
   fetch_tgz "https://codeload.github.com/leptris/leptris/tar.gz/refs/tags/$LEPTRIS_REF" \
     "$LEPTRIS_SRC" "libleptris $LEPTRIS_REF"
 fi
@@ -68,6 +72,73 @@ build_target() {
   lib="$(cd "$ENGINE" && bash .github/scripts/build-libleptris-static.sh "$target" | tail -n 1)"
   export LEPTRIS_LIB_PATH="$lib"
   (cd "$ENGINE" && cargo build -p arrolio-ffi --release --target "$target")
+}
+
+# yeptris' vendored C engine assumes 64-bit x86 struct alignment (the
+# pinned 24-byte YeptrisValue) and MSVC's 64-bit bit-scan intrinsic. On
+# 32-bit x86 (Linux i686, Windows win32) patch the copied crate source
+# through a Cargo path patch instead of touching the shared registry cache.
+patch_yeptris() {
+  local ver src dst lock
+  lock="$ENGINE/Cargo.lock"
+  ver="$(awk '/^name = / { gsub(/"/, "", $3); name = $3 } /^version = / { if (name == "yeptris") { gsub(/"/, "", $3); print $3; exit } }' "$lock")"
+  if [ -z "$ver" ]; then
+    echo "vendor_engine: yeptris not found in $lock" >&2
+    exit 1
+  fi
+  (cd "$ENGINE" && cargo fetch --locked >/dev/null)
+  src="$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -maxdepth 2 -type d -name "yeptris-$ver" 2>/dev/null | head -1)"
+  if [ -z "$src" ]; then
+    echo "vendor_engine: yeptris-$ver source not found under CARGO_HOME" >&2
+    exit 1
+  fi
+  dst="$REPO_DIR/tmp/yeptris-$ver-patched"
+  if [ ! -d "$dst" ]; then
+    mkdir -p "$(dirname "$dst")"
+    cp -R "$src" "$dst"
+    python3 - "$dst" <<'PY'
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+
+values = root / "vendor/yeptris/src/include/yeptris/values.h"
+text = values.read_text()
+old = "YEPTRIS_CT_ASSERT(sizeof(YeptrisValue) == 24);"
+new = "YEPTRIS_CT_ASSERT(sizeof(YeptrisValue) == 24 || sizeof(YeptrisValue) == 20);"
+assert old in text, "values.h assert not found"
+values.write_text(text.replace(old, new))
+
+port = root / "vendor/yeptris/src/yeptris/common/port.h"
+text = port.read_text()
+old = """#if defined(_MSC_VER) && !defined(__clang__)
+    unsigned long i;
+    _BitScanForward64(&i, v);
+    return (unsigned)i;
+#else"""
+new = """#if defined(_MSC_VER) && !defined(__clang__)
+#if defined(_M_X64) || defined(_M_ARM64)
+    unsigned long i;
+    _BitScanForward64(&i, v);
+    return (unsigned)i;
+#else
+    unsigned long i;
+    uint32_t lo = (uint32_t)v;
+    if (lo != 0) {
+        _BitScanForward(&i, lo);
+        return (unsigned)i;
+    }
+    _BitScanForward(&i, (uint32_t)(v >> 32));
+    return 32u + (unsigned)i;
+#endif
+#else"""
+assert old in text, "port.h ctz64 block not found"
+port.write_text(text.replace(old, new))
+PY
+  fi
+  if ! grep -q "path = \"../yeptris-$ver-patched\"" "$ENGINE/Cargo.toml"; then
+    printf '\n[patch.crates-io]\nyeptris = { path = "../yeptris-%s-patched" }\n' "$ver" >> "$ENGINE/Cargo.toml"
+  fi
 }
 
 build_zig_target() {
@@ -84,14 +155,47 @@ build_zig_target() {
   fi
   export CFLAGS="${CFLAGS:-} -fPIC -DARROLIO_NO_X86_CPU_BUILTINS"
   case "$zig_target" in
-    *-musl)
+    *-musl*)
       # musl targets default to crt-static, which cannot produce a cdylib;
       # wheels link against the dynamic musl libc (musllinux).
       export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=-crt-static"
       ;;
   esac
+  case "$rust_target" in
+    i686-*) patch_yeptris ;;
+  esac
   (cd "$ENGINE" && cargo zigbuild -p arrolio-ffi --release \
     --target "$zig_target" --features arrolio/vendored)
+  cp "$ENGINE/target/$rust_target/release/libarrolio.so" "$LIB_DIR/libarrolio.so"
+}
+
+# Zig has no powerpc64le glibc headers, so manylinux2014 ppc64le builds
+# against the glibc 2.17 sysroot extracted from the pypa manylinux2014_ppc64le
+# image, using host clang + lld for the C TUs and the cdylib link.
+build_ppc64le_target() {
+  local rust_target="$1"
+  local sysroot="$REPO_DIR/tmp/manylinux2014-ppc64le-root"
+  if [ ! -d "$sysroot/usr/include" ]; then
+    echo "vendor_engine: missing $sysroot (extract the manylinux2014_ppc64le sysroot first)" >&2
+    exit 1
+  fi
+  local wrap="$REPO_DIR/tmp/ppc64le-clang"
+  mkdir -p "$REPO_DIR/tmp"
+  cat > "$wrap" <<EOF
+#!/bin/sh
+exec clang --target=powerpc64le-linux-gnu --sysroot="$sysroot" -fuse-ld=lld "\$@"
+EOF
+  chmod +x "$wrap"
+  export CC_powerpc64le_unknown_linux_gnu="$wrap"
+  export CXX_powerpc64le_unknown_linux_gnu="$wrap"
+  if command -v llvm-ar >/dev/null 2>&1; then
+    export AR_powerpc64le_unknown_linux_gnu="llvm-ar"
+  fi
+  export CARGO_TARGET_POWERPC64LE_UNKNOWN_LINUX_GNU_LINKER="$wrap"
+  export LEPTRIS_SRC_PATH="$REPO_DIR/$LEPTRIS_SRC"
+  export CFLAGS="${CFLAGS:-} -fPIC"
+  (cd "$ENGINE" && cargo build -p arrolio-ffi --release \
+    --target "$rust_target" --features arrolio/vendored)
   cp "$ENGINE/target/$rust_target/release/libarrolio.so" "$LIB_DIR/libarrolio.so"
 }
 
@@ -116,7 +220,9 @@ case "$OS" in
     fi
     ;;
   Linux)
-    if [ -n "$ZIG_TARGET" ]; then
+    if [ "$TARGET" = "powerpc64le-unknown-linux-gnu" ]; then
+      build_ppc64le_target "$TARGET"
+    elif [ -n "$ZIG_TARGET" ]; then
       : "${TARGET:?ARROLIO_RUST_TARGET is required with ARROLIO_ZIG_TARGET}"
       build_zig_target "$TARGET" "$ZIG_TARGET"
     else
@@ -132,6 +238,9 @@ case "$OS" in
       TARGET="$(rustc -vV | sed -n 's/^host: //p')"
     fi
     rustup target add "$TARGET" >/dev/null 2>&1 || true
+    case "$TARGET" in
+      i686-*) patch_yeptris ;;
+    esac
     build_target "$TARGET"
     cp "$ENGINE/target/$TARGET/release/arrolio.dll" "$LIB_DIR/arrolio.dll"
     ;;
