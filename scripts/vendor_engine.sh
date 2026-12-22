@@ -3,10 +3,12 @@
 # src/arrolio/lib/ for the wheel build.
 #
 # Engine source: arrolio-rs-version.txt carries the arrolio-rs commit
-# (the same pinned-commit pattern as parsanol-python). Native runners build
-# for their host target; macOS builds arm64 + x86_64 slices and lipos a
-# universal2 libarrolio.dylib when ARROLIO_RUST_TARGET is unset; musl legs
-# pass ARROLIO_RUST_TARGET plus ARROLIO_MUSL_CC/CXX/LINKER.
+# (the same pinned-commit pattern as parsanol-python). Linux wheels are
+# cross-built with cargo-zigbuild against the vendored engine (the same
+# LEPTRIS_REF source the arrolio release binaries use), so one runner can
+# produce every manylinux/musllinux arch. macOS builds arm64 + x86_64 slices
+# and lipos a universal2 libarrolio.dylib; Windows legs build through MSVC
+# and CMake.
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,18 +19,21 @@ mkdir -p "$LIB_DIR"
 
 OS="$(uname -s)"
 TARGET="${ARROLIO_RUST_TARGET:-}"
+ZIG_TARGET="${ARROLIO_ZIG_TARGET:-}"
 REV="$(tr -d '[:space:]' < arrolio-rs-version.txt)"
+LEPTRIS_REF="${LEPTRIS_REF:-v1.9.470}"
 ENGINE="tmp/arrolio-rs"
 
-if [ ! -f "$ENGINE/crates/arrolio-ffi/Cargo.toml" ]; then
-  mkdir -p "$ENGINE"
-  echo "vendor_engine: fetching arrolio-rs @${REV:0:12}"
-  TGZ="$(mktemp "${TMPDIR:-/tmp}/arrolio-rs-XXXXXX.tgz")"
+fetch_tgz() {
+  local url="$1" dest="$2" label="$3"
+  mkdir -p "$dest"
+  echo "vendor_engine: fetching $label"
+  local tgz attempt ok
+  tgz="$(mktemp "${TMPDIR:-/tmp}/arrolio-fetch-XXXXXX.tgz")"
   ok=0
   for attempt in 1 2 3; do
-    if curl -sfL --retry 4 --retry-delay 2 -o "$TGZ" \
-      "https://codeload.github.com/arrolio/arrolio-rs/tar.gz/${REV}" &&
-      [ "$(head -c 2 "$TGZ" | od -An -tx1 | tr -d ' \n')" = "1f8b" ]; then
+    if curl -sfL --retry 4 --retry-delay 2 -o "$tgz" "$url" &&
+      [ "$(head -c 2 "$tgz" | od -An -tx1 | tr -d ' \n')" = "1f8b" ]; then
       ok=1
       break
     fi
@@ -36,11 +41,25 @@ if [ ! -f "$ENGINE/crates/arrolio-ffi/Cargo.toml" ]; then
     sleep 3
   done
   if [ "$ok" != "1" ]; then
-    echo "vendor_engine: could not download arrolio-rs @${REV}" >&2
+    echo "vendor_engine: could not download $url" >&2
     exit 1
   fi
-  tar --strip-components=1 -xzf - -C "$ENGINE" < "$TGZ"
-  rm -f "$TGZ"
+  tar --strip-components=1 -xzf - -C "$dest" < "$tgz"
+  rm -f "$tgz"
+}
+
+if [ ! -f "$ENGINE/crates/arrolio-ffi/Cargo.toml" ]; then
+  fetch_tgz "https://codeload.github.com/arrolio/arrolio-rs/tar.gz/${REV}" \
+    "$ENGINE" "arrolio-rs @${REV:0:12}"
+fi
+
+# The engine source used by the vendored build. The arrolio release binaries
+# build libleptris from LEPTRIS_REF (default v1.9.470), so wheels pin the same
+# tree instead of whatever engine the leptris crate happens to bundle.
+LEPTRIS_SRC="tmp/libleptris-src-$LEPTRIS_REF"
+if [ -n "$ZIG_TARGET" ] && [ ! -f "$LEPTRIS_SRC/src/include/leptris.h" ]; then
+  fetch_tgz "https://codeload.github.com/leptris/leptris/tar.gz/refs/tags/$LEPTRIS_REF" \
+    "$LEPTRIS_SRC" "libleptris $LEPTRIS_REF"
 fi
 
 build_target() {
@@ -49,6 +68,31 @@ build_target() {
   lib="$(cd "$ENGINE" && bash .github/scripts/build-libleptris-static.sh "$target" | tail -n 1)"
   export LEPTRIS_LIB_PATH="$lib"
   (cd "$ENGINE" && cargo build -p arrolio-ffi --release --target "$target")
+}
+
+build_zig_target() {
+  local rust_target="$1" zig_target="$2"
+  export LEPTRIS_SRC_PATH="$REPO_DIR/$LEPTRIS_SRC"
+  # libleptris' cpu.c references libgcc's __cpu_model through
+  # __builtin_cpu_supports; Zig's compiler-rt defines it such that the
+  # non-PIC relocation breaks the cdylib link. Force the scalar CPU path
+  # (correctness unchanged; the engine's other SIMD TUs are dispatch-gated).
+  local cpu_c="$LEPTRIS_SRC_PATH/src/leptris/common/cpu.c"
+  if [ -f "$cpu_c" ] && ! grep -q 'ARROLIO_NO_X86_CPU_BUILTINS' "$cpu_c"; then
+    sed 's/#if defined(LEPTRIS_ARCH_X86) && (defined(__GNUC__) || defined(__clang__))/#if defined(LEPTRIS_ARCH_X86) \&\& (defined(__GNUC__) || defined(__clang__)) \&\& !defined(ARROLIO_NO_X86_CPU_BUILTINS)/' "$cpu_c" > "$cpu_c.tmp"
+    mv "$cpu_c.tmp" "$cpu_c"
+  fi
+  export CFLAGS="${CFLAGS:-} -fPIC -DARROLIO_NO_X86_CPU_BUILTINS"
+  case "$zig_target" in
+    *-musl)
+      # musl targets default to crt-static, which cannot produce a cdylib;
+      # wheels link against the dynamic musl libc (musllinux).
+      export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=-crt-static"
+      ;;
+  esac
+  (cd "$ENGINE" && cargo zigbuild -p arrolio-ffi --release \
+    --target "$zig_target" --features arrolio/vendored)
+  cp "$ENGINE/target/$rust_target/release/libarrolio.so" "$LIB_DIR/libarrolio.so"
 }
 
 case "$OS" in
@@ -72,50 +116,22 @@ case "$OS" in
     fi
     ;;
   Linux)
-    if [ -z "$TARGET" ]; then
-      TARGET="$(rustc -vV | sed -n 's/^host: //p')"
+    if [ -n "$ZIG_TARGET" ]; then
+      : "${TARGET:?ARROLIO_RUST_TARGET is required with ARROLIO_ZIG_TARGET}"
+      build_zig_target "$TARGET" "$ZIG_TARGET"
+    else
+      if [ -z "$TARGET" ]; then
+        TARGET="$(rustc -vV | sed -n 's/^host: //p')"
+      fi
+      build_target "$TARGET"
+      cp "$ENGINE/target/$TARGET/release/libarrolio.so" "$LIB_DIR/libarrolio.so"
     fi
-    case "$TARGET" in
-      *-musl)
-        rustup target add "$TARGET" >/dev/null 2>&1 || true
-        # musl targets default to crt-static, which cannot produce a cdylib;
-        # wheels link against the dynamic musl libc (musllinux).
-        export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=-crt-static -C link-arg=-static-libgcc"
-        # musl-gcc's specs do not search the host multiarch directory for
-        # libgcc_s.so.1, so the linker cannot resolve the libgcc_s linker
-        # script. Point -lgcc_s at the static libgcc archive instead of
-        # exposing the host glibc directory (which would also make -lc
-        # resolve glibc's libc).
-        host_libgcc="$(gcc -print-file-name=libgcc_s.so.1 2>/dev/null || true)"
-        case "$host_libgcc" in
-          /*)
-            if [ -f "$host_libgcc" ]; then
-              libgcc_wrap="$(pwd)/tmp/musl-libgcc-$TARGET"
-              mkdir -p "$libgcc_wrap"
-              printf 'INPUT(-lgcc)\n' > "$libgcc_wrap/libgcc_s.so"
-              export RUSTFLAGS="$RUSTFLAGS -L native=$libgcc_wrap"
-            fi
-            ;;
-        esac
-        if [ -n "${ARROLIO_MUSL_CC:-}" ]; then
-          export LEPTRIS_CC="$ARROLIO_MUSL_CC"
-        fi
-        if [ -n "${ARROLIO_MUSL_CXX:-}" ]; then
-          export LEPTRIS_CXX="$ARROLIO_MUSL_CXX"
-        fi
-        if [ -n "${ARROLIO_MUSL_LINKER:-}" ]; then
-          var="CARGO_TARGET_$(echo "$TARGET" | tr 'a-z-' 'A-Z_')_LINKER"
-          export "$var=$ARROLIO_MUSL_LINKER"
-        fi
-        ;;
-    esac
-    build_target "$TARGET"
-    cp "$ENGINE/target/$TARGET/release/libarrolio.so" "$LIB_DIR/libarrolio.so"
     ;;
   MINGW* | MSYS* | CYGWIN*)
     if [ -z "$TARGET" ]; then
       TARGET="$(rustc -vV | sed -n 's/^host: //p')"
     fi
+    rustup target add "$TARGET" >/dev/null 2>&1 || true
     build_target "$TARGET"
     cp "$ENGINE/target/$TARGET/release/arrolio.dll" "$LIB_DIR/arrolio.dll"
     ;;

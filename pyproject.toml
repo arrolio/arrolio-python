@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arrolio"
-version = "0.1.1"
+version = "0.1.2"
 description = "Python runtime for the Arrolio paged-media engine: layout, diagnostics and PDF rendering through the arrolio C ABI"
 readme = "README.md"
 license = { text = "BSD-2-Clause" }
