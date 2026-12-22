@@ -2,7 +2,7 @@ name: Wheels
 
 # Builds release wheels for every supported platform and uploads them as
 # workflow artifacts. PUBLISHING to PyPI is a separate, owner-gated step
-# (publish.yml, PYPI_API_TOKEN).
+# (release.yml, PYPI_API_TOKEN).
 #
 # The package is pure Python with a VENDORED libarrolio cdylib built from
 # the arrolio-rs commit pinned in arrolio-rs-version.txt, so setuptools tags
