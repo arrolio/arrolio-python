@@ -1,13 +1,20 @@
 name: Wheels
 
-# Builds release wheels for the supported platforms and uploads them as
+# Builds release wheels for every supported platform and uploads them as
 # workflow artifacts. PUBLISHING to PyPI is a separate, owner-gated step
-# (publish.yml, trusted publishing).
+# (publish.yml, PYPI_API_TOKEN).
 #
 # The package is pure Python with a VENDORED libarrolio cdylib built from
 # the arrolio-rs commit pinned in arrolio-rs-version.txt, so setuptools tags
 # the wheel `py3-none-any` — wrong per platform. Every wheel is retagged
 # with its real platform before the smoke suite or upload.
+#
+# Linux wheels (manylinux2014 + musllinux_1_2, x86_64/aarch64/armv7l/i686/
+# ppc64le/s390x) are all cross-built with cargo-zigbuild against the vendored
+# engine: glibc legs target glibc 2.17 (manylinux2014) via the `.2.17` target
+# suffix, musl legs link the dynamic musl libc. macOS is universal2; Windows
+# covers win32/win_amd64/win_arm64. Every wheel is smoke-tested in a real
+# container of its platform before upload.
 
 on:
   workflow_dispatch:
@@ -41,66 +48,118 @@ jobs:
           python3 -m ruff check src tests
           python3 -m mypy src
 
-  build-native:
+  build-linux:
     name: Wheel (${{ matrix.dist }})
-    runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.allow_fail == true }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
-            platform_tag: manylinux_2_35_x86_64
-            dist: manylinux-x86_64
-          - os: ubuntu-24.04-arm
-            platform_tag: manylinux_2_35_aarch64
-            dist: manylinux-aarch64
-          - os: ubuntu-24.04-arm
-            platform_tag: musllinux_1_2_aarch64
-            dist: musllinux-aarch64
-            musl: true
-            rust_target: aarch64-unknown-linux-musl
-            docker_platform: linux/arm64
-          - os: ubuntu-22.04
-            platform_tag: musllinux_1_2_x86_64
-            dist: musllinux-x86_64
-            musl: true
+          # --- manylinux2014 (glibc 2.17) ---
+          - dist: manylinux-x86_64
+            rust_target: x86_64-unknown-linux-gnu
+            zig_target: x86_64-unknown-linux-gnu.2.17
+            platform_tag: manylinux_2_17_x86_64.manylinux2014_x86_64
+            smoke: manylinux
+            smoke_platform: linux/amd64
+            smoke_image: quay.io/pypa/manylinux2014_x86_64
+          - dist: manylinux-aarch64
+            rust_target: aarch64-unknown-linux-gnu
+            zig_target: aarch64-unknown-linux-gnu.2.17
+            platform_tag: manylinux_2_17_aarch64.manylinux2014_aarch64
+            smoke: manylinux
+            smoke_platform: linux/arm64
+            smoke_image: quay.io/pypa/manylinux2014_aarch64
+          - dist: manylinux-armv7l
+            rust_target: armv7-unknown-linux-gnueabihf
+            zig_target: armv7-unknown-linux-gnueabihf.2.17
+            platform_tag: manylinux_2_17_armv7l.manylinux2014_armv7l
+            # No quay.io/pypa/manylinux2014_armv7l image exists; the Debian
+            # smoke still exercises the cdylib (the 2.17 bound comes from the
+            # zig glibc targeting).
+            smoke: python
+            smoke_platform: linux/arm/v7
+            smoke_image: python:3.12-slim-bookworm
+          - dist: manylinux-i686
+            rust_target: i686-unknown-linux-gnu
+            zig_target: i686-unknown-linux-gnu.2.17
+            platform_tag: manylinux_2_17_i686.manylinux2014_i686
+            smoke: manylinux
+            smoke_platform: linux/386
+            smoke_image: quay.io/pypa/manylinux2014_i686
+          - dist: manylinux-ppc64le
+            rust_target: powerpc64le-unknown-linux-gnu
+            zig_target: powerpc64le-unknown-linux-gnu.2.17
+            platform_tag: manylinux_2_17_ppc64le.manylinux2014_ppc64le
+            smoke: manylinux
+            smoke_platform: linux/ppc64le
+            smoke_image: quay.io/pypa/manylinux2014_ppc64le
+          - dist: manylinux-s390x
+            rust_target: s390x-unknown-linux-gnu
+            zig_target: s390x-unknown-linux-gnu.2.17
+            platform_tag: manylinux_2_17_s390x.manylinux2014_s390x
+            smoke: manylinux
+            smoke_platform: linux/s390x
+            smoke_image: quay.io/pypa/manylinux2014_s390x
+          # --- musllinux_1_2 ---
+          - dist: musllinux-x86_64
             rust_target: x86_64-unknown-linux-musl
-            docker_platform: linux/amd64
-          - os: macos-15
-            platform_tag: macosx_11_0_universal2
-            dist: macos-universal
-          - os: windows-2022
-            platform_tag: win_amd64
-            dist: win-amd64
-          - os: windows-11-arm
-            platform_tag: win_arm64
-            dist: win-arm64
+            zig_target: x86_64-unknown-linux-musl
+            platform_tag: musllinux_1_2_x86_64
+            smoke: alpine
+            smoke_platform: linux/amd64
+            smoke_image: alpine:3.20
+          - dist: musllinux-aarch64
+            rust_target: aarch64-unknown-linux-musl
+            zig_target: aarch64-unknown-linux-musl
+            platform_tag: musllinux_1_2_aarch64
+            smoke: alpine
+            smoke_platform: linux/arm64
+            smoke_image: alpine:3.20
+          - dist: musllinux-armv7l
+            rust_target: armv7-unknown-linux-musleabihf
+            zig_target: armv7-unknown-linux-musleabihf
+            platform_tag: musllinux_1_2_armv7l
+            smoke: alpine
+            smoke_platform: linux/arm/v7
+            smoke_image: alpine:3.20
+          - dist: musllinux-i686
+            rust_target: i686-unknown-linux-musl
+            zig_target: i686-unknown-linux-musl
+            platform_tag: musllinux_1_2_i686
+            smoke: alpine
+            smoke_platform: linux/386
+            smoke_image: alpine:3.20
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
           key: python-${{ matrix.dist }}
 
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: latest
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-
-      - name: musl toolchain
-        if: matrix.musl
-        run: sudo apt-get update && sudo apt-get install -y musl-tools gcc g++
 
       - name: Vendor the engine cdylib
         shell: bash
         run: bash scripts/vendor_engine.sh
         env:
           ARROLIO_RUST_TARGET: ${{ matrix.rust_target }}
-          ARROLIO_MUSL_CC: ${{ matrix.musl && 'musl-gcc' || '' }}
-          ARROLIO_MUSL_CXX: ${{ matrix.musl && 'g++' || '' }}
-          ARROLIO_MUSL_LINKER: ${{ matrix.musl && 'musl-gcc' || '' }}
+          ARROLIO_ZIG_TARGET: ${{ matrix.zig_target }}
 
       - name: Build the wheel
         shell: bash
@@ -117,16 +176,156 @@ jobs:
       - name: Smoke the wheel
         shell: bash
         run: |
-          if [ "${{ matrix.musl }}" = "true" ]; then
-            docker run --rm --platform "${{ matrix.docker_platform }}" \
-              -v "$GITHUB_WORKSPACE":/io -w /io alpine:3.20 \
-              sh -c 'apk add -q python3 py3-pip py3-pytest && \
-                PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install -q dist/*.whl && \
-                python3 -m pytest tests -q'
-          else
-            python3 -m pip install dist/*.whl pytest
-            python3 -m pytest tests -q
-          fi
+          set -euo pipefail
+          case "${{ matrix.smoke }}" in
+            manylinux)
+              docker run --rm --platform "${{ matrix.smoke_platform }}" \
+                -v "$GITHUB_WORKSPACE":/io -w /io "${{ matrix.smoke_image }}" \
+                bash -ec '
+                  PY="$(ls -1 /opt/python/cp312-cp312/bin/python 2>/dev/null || \
+                        ls -1 /opt/python/cp3*/bin/python | sort -V | tail -1)"
+                  "$PY" -m pip install -q dist/*.whl pytest
+                  "$PY" -m pytest tests -q
+                '
+              ;;
+            python)
+              docker run --rm --platform "${{ matrix.smoke_platform }}" \
+                -v "$GITHUB_WORKSPACE":/io -w /io "${{ matrix.smoke_image }}" \
+                sh -ec '
+                  python3 -m pip install -q dist/*.whl pytest
+                  python3 -m pytest tests -q
+                '
+              ;;
+            alpine)
+              docker run --rm --platform "${{ matrix.smoke_platform }}" \
+                -v "$GITHUB_WORKSPACE":/io -w /io "${{ matrix.smoke_image }}" \
+                sh -ec '
+                  apk add -q --no-cache python3 py3-pip py3-pytest
+                  PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install -q dist/*.whl
+                  python3 -m pytest tests -q
+                '
+              ;;
+            *)
+              echo "unknown smoke mode ${{ matrix.smoke }}" >&2
+              exit 1
+              ;;
+          esac
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.dist }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  build-macos:
+    name: Wheel (macos-universal)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: python-macos-universal
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Vendor the engine cdylib
+        shell: bash
+        run: bash scripts/vendor_engine.sh
+
+      - name: Build the wheel
+        shell: bash
+        run: |
+          python3 -m pip install -U pip wheel
+          python3 -m pip wheel . --no-deps -w dist
+
+      - name: Tag the wheel with its platform
+        shell: bash
+        run: |
+          python3 -m wheel tags --remove --python-tag py3 --abi-tag none \
+            --platform-tag "macosx_11_0_universal2" dist/*.whl
+
+      - name: Smoke the wheel
+        shell: bash
+        run: |
+          python3 -m pip install dist/*.whl pytest
+          python3 -m pytest tests -q
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-macos-universal
+          path: dist/*.whl
+          if-no-files-found: error
+
+  build-windows:
+    name: Wheel (${{ matrix.dist }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dist: win-amd64
+            os: windows-2022
+            rust_target: x86_64-pc-windows-msvc
+            platform_tag: win_amd64
+            python_arch: x64
+          - dist: win-arm64
+            os: windows-11-arm
+            rust_target: aarch64-pc-windows-msvc
+            platform_tag: win_arm64
+            python_arch: arm64
+          - dist: win32
+            os: windows-2022
+            rust_target: i686-pc-windows-msvc
+            platform_tag: win32
+            python_arch: x86
+            cmake_platform: Win32
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: python-${{ matrix.dist }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: ${{ matrix.python_arch }}
+
+      - name: Vendor the engine cdylib
+        shell: bash
+        run: bash scripts/vendor_engine.sh
+        env:
+          ARROLIO_RUST_TARGET: ${{ matrix.rust_target }}
+          LEPTRIS_CMAKE_PLATFORM: ${{ matrix.cmake_platform }}
+
+      - name: Build the wheel
+        shell: bash
+        run: |
+          python3 -m pip install -U pip wheel
+          python3 -m pip wheel . --no-deps -w dist
+
+      - name: Tag the wheel with its platform
+        shell: bash
+        run: |
+          python3 -m wheel tags --remove --python-tag py3 --abi-tag none \
+            --platform-tag "${{ matrix.platform_tag }}" dist/*.whl
+
+      - name: Smoke the wheel
+        shell: bash
+        run: |
+          python3 -m pip install dist/*.whl pytest
+          python3 -m pytest tests -q
 
       - uses: actions/upload-artifact@v4
         with:
