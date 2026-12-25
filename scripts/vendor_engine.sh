@@ -168,7 +168,9 @@ for rel in ("vendor/yeptris/src/yeptris/common/simd_text_scalar.c",
             "vendor/yeptris/src/yeptris/dom/ytape.c"):
     p = root / rel
     text = p.read_text()
-    if "yep_le64(x);" in text:
+    # yeptris >= 0.6.119 loads its SWAR words little-endian itself
+    # (yep_load_le64 / yep_le64), so there is nothing left to patch there.
+    if "yep_le64(x);" in text or "yep_load_le64(" in text or "yep_le64(" in text:
         continue
     changed = text
     for load in (
@@ -177,7 +179,8 @@ for rel in ("vendor/yeptris/src/yeptris/common/simd_text_scalar.c",
         "memcpy(&x, buf, 8);",
     ):
         changed = changed.replace(load, load + "\n            x = yep_le64(x);")
-    assert changed != text, f"SWAR loads not found in {rel}"
+    if changed == text:
+        continue  # no SWAR word loads in this file (yeptris >= 0.6.119)
     p.write_text(changed)
 PY
   if ! grep -q "path = \"../yeptris-$ver-patched\"" "$ENGINE/Cargo.toml"; then
