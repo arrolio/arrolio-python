@@ -53,7 +53,7 @@ jobs:
       - name: Verify every supported platform wheel is published
         shell: bash
         run: |
-          for attempt in $(seq 1 12); do
+          for attempt in $(seq 1 40); do
             set +e
             python3 - <<'PY'
           import json
@@ -128,7 +128,7 @@ jobs:
       - name: Install the PUBLISHED release from PyPI
         shell: bash
         run: |
-          for attempt in $(seq 1 12); do
+          for attempt in $(seq 1 40); do
             python3 -m pip install --upgrade --no-cache-dir arrolio pytest && break
             echo "attempt $attempt: not visible yet; retrying"
             sleep 15
